@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { parseLevel, solveSokoban, replayMoves, isSolved } from 'miaoda-game-sokoban-core';
+import { parseLevel, solveSokoban, replayMoves, isSolved, reachableRegion } from 'miaoda-game-sokoban-core';
 import { GameSession } from '../web/session.js';
 import { shortestSolution } from '../web/shortest-solution.js';
 const levels=JSON.parse(fs.readFileSync('extracted/levels.json','utf8'));
@@ -69,4 +69,23 @@ test('all 50 original levels solve and replay through the new engine',()=>{
     assert.equal(game.solved,true);
     while(game.history.length)game.undo();assert.deepEqual(game.level,game.initial);assert.equal(game.pushes,0);
   }
+});
+test('deadlock analysis considers player access and preserves the game for undo and restart',()=>{
+  const corridor=parseLevel('#######\n# . $@#\n#######').level;
+  assert.equal(shortestSolution(corridor).status,'solved');
+  const trapped={...corridor,state:{...corridor.state,player:corridor.state.player-2}};
+  assert.deepEqual(trapped.state.boxes,corridor.state.boxes);
+  assert.notEqual(reachableRegion(trapped)[0],reachableRegion(corridor)[0]);
+  const result=shortestSolution(trapped);
+  assert.equal(result.status,'unsolvable');
+  assert.ok(result.expanded>0,'An inaccessible push must be detected beyond static dead squares');
+  const game=new GameSession(levels[0]);
+  for(const direction of ['right','down','right']) game.move(direction);
+  const before=game.serialize();
+  assert.equal(shortestSolution(game.level).status,'unsolvable');
+  assert.deepEqual(game.serialize(),before,'Analysis must not change the board or history');
+  assert.equal(game.undo(),true);
+  assert.equal(shortestSolution(game.level).status,'solved');
+  game.restart();
+  assert.deepEqual(game.level,game.initial);
 });

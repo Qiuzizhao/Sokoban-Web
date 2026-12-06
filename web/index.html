@@ -14,6 +14,7 @@
       <button class="solution-trigger" id="profile-toggle" hidden>切换身份</button>
       <button class="solution-trigger" id="show-solution">解法演示</button>
       <button class="solution-trigger" id="hint-toggle" title="A* 辅助" aria-label="A* 辅助" aria-pressed="false">A*<span class="hint-caption"> 辅助</span></button>
+      <button class="solution-trigger" id="deadlock-toggle" aria-pressed="false">死局提醒</button>
       <button class="icon-button mobile-catalog" id="catalog-toggle" title="选择关卡" aria-label="选择关卡"><i data-lucide="grid-2x2"></i></button>
       <button class="icon-button" id="sound" title="开启音效" aria-label="开启音效" aria-pressed="false"><i data-lucide="volume-x"></i></button>
       <button class="icon-button" id="fullscreen" title="全屏" aria-label="全屏"><i data-lucide="maximize"></i></button>
@@ -100,6 +101,17 @@
         <button id="solution-unlock" class="primary-button" type="submit">解锁并播放</button>
       </div>
     </form>
+  </dialog>
+  <dialog id="deadlock-dialog" aria-labelledby="deadlock-title" aria-describedby="deadlock-description">
+    <div class="deadlock-content">
+      <h2 id="deadlock-title">当前棋局已无法通关</h2>
+      <p id="deadlock-description">可以撤回尝试其他走法，或重新开始这一关。</p>
+      <div class="deadlock-actions">
+        <button id="deadlock-undo" class="primary-button">撤回一步</button>
+        <button id="deadlock-restart" class="secondary-button">重新开始</button>
+        <button id="deadlock-dismiss" class="secondary-button">继续查看</button>
+      </div>
+    </div>
   </dialog>
   <script src="game.js"></script>
 </body>

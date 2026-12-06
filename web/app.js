@@ -8,6 +8,7 @@ import { playVictory, stopVictory } from './victory.js';
 import { unlockSolution } from './solutions.js';
 import { cancelHint, closeHints, requestHint } from './hints.js';
 import { saveAccountWin, setupProfiles } from './accounts.js';
+import { reachableRegion } from 'miaoda-game-sokoban-core';
 
 const icons = {ArrowUp,ArrowDown,ArrowLeft,ArrowRight,ChevronLeft,ChevronRight,Undo2,Redo2,RotateCcw,Grid2x2,VolumeX,Volume2,Maximize,Minimize,Footprints,Box,CircleCheck,Check,LockKeyhole,X};
 const $ = id => document.getElementById(id);
@@ -40,6 +41,8 @@ readGuestSave();
 let session, currentSource, playerElement, page = 0, saveTimer, statusTimer;
 let demonstration, unlockAttempt=0, unlockMode;
 let hintsEnabled=false, hintMarker, hintButton;
+let deadlockEnabled=false, pendingDeadlockKey, currentDeadlockKey;
+const deadlockResults=new Map(), warnedDeadlocks=new Set();
 const crateElements=new Map();
 const soundEffects = {push:new Audio(assets.push),win:new Audio(assets.win)};
 const music=singleLevel?{game:new Audio(assets.gameMusic)}:{game:new Audio(assets.gameMusic),catalog:new Audio(assets.catalogMusic)};
@@ -68,6 +71,7 @@ function setCatalog(open) {
   $('catalog-toggle').setAttribute('aria-expanded',String(open));
   if(open&&demonstration?.playing) pauseDemonstration();
   updateMusic();
+  if(!open) setTimeout(showDeadlockWarning,0);
 }
 function keepBest(id,candidate) {
   const previous=records[id];
@@ -188,21 +192,76 @@ function showHint(result) {
   hintButton.classList.add('is-hint');
   hintStatus(`A* 建议${label} · 最少还需 ${result.remaining} 步`);
 }
+function deadlockKey() {
+  const {boxes}=session.level.state;
+  const region=reachableRegion(session.level);
+  return `${session.id}:${boxes.slice().sort((a,b)=>a-b).join(',')}:${region[0]}`;
+}
+function showDeadlockWarning() {
+  if(!deadlockEnabled||demonstration||document.hidden||session.solved||catalogOpen()) return;
+  if(deadlockResults.get(currentDeadlockKey)!=='unsolvable'||warnedDeadlocks.has(currentDeadlockKey)) return;
+  if(document.querySelector('dialog[open]')) return;
+  warnedDeadlocks.add(currentDeadlockKey);
+  $('deadlock-undo').disabled=!session.history.length;
+  $('deadlock-dialog').showModal();
+}
+function showAnalysis(result,key) {
+  pendingDeadlockKey=undefined;
+  if(result.status!=='searching') {
+    if(deadlockResults.size>=2048) deadlockResults.clear();
+    deadlockResults.set(key,result.status);
+  }
+  if(hintsEnabled) showHint(result);
+  else {
+    const messages={searching:'正在检查是否还能通关…',solved:'当前棋局仍可通关',
+      unsolvable:'当前棋局已无法通关',limit:'暂未判断完成，已达到搜索上限',error:'暂时无法检查当前棋局'};
+    hintStatus(messages[result.status]);
+  }
+  showDeadlockWarning();
+}
 function refreshHint() {
   if(hintMarker) hintMarker.remove();
   if(hintButton) hintButton.classList.remove('is-hint');
   hintMarker=hintButton=undefined;
-  if(!hintsEnabled||demonstration||session.solved||document.hidden) {
+  if((!hintsEnabled&&!deadlockEnabled)||demonstration||session.solved||document.hidden) {
     cancelHint();
+    pendingDeadlockKey=undefined;
     hintStatus('');
     return;
   }
-  requestHint(session.id,session.level,showHint);
+  const key=deadlockKey();
+  currentDeadlockKey=key;
+  if(!hintsEnabled) {
+    if(deadlockResults.has(key)) {
+      cancelHint();
+      showAnalysis({status:deadlockResults.get(key)},key);
+      return;
+    }
+    if(pendingDeadlockKey===key) return;
+  }
+  pendingDeadlockKey=key;
+  requestHint(session.id,session.level,result=>{
+    if(result.status==='searching') {
+      if(hintsEnabled) showHint(result);
+      else hintStatus('正在检查是否还能通关…');
+      return;
+    }
+    showAnalysis(result,key);
+  });
 }
 function setHintsEnabled(enabled) {
   hintsEnabled=enabled;
   $('hint-toggle').setAttribute('aria-pressed',String(enabled));
-  if(!enabled) closeHints();
+  if(!enabled&&!deadlockEnabled) closeHints();
+  refreshHint();
+}
+function setDeadlockEnabled(enabled) {
+  deadlockEnabled=enabled;
+  $('deadlock-toggle').setAttribute('aria-pressed',String(enabled));
+  if(!enabled) {
+    if($('deadlock-dialog').open) $('deadlock-dialog').close();
+    if(!hintsEnabled) closeHints();
+  }
   refreshHint();
 }
 function renderBoard(view=session) {
@@ -285,6 +344,11 @@ function load(id,restore,saveSelection=true) {
     restore=undefined;
   }
   const source=levels.find(l=>l.id===id);
+  cancelHint();
+  pendingDeadlockKey=currentDeadlockKey=undefined;
+  deadlockResults.clear();
+  warnedDeadlocks.clear();
+  if($('deadlock-dialog').open) $('deadlock-dialog').close();
   endDemonstration(false);
   currentSource=source;
   session=new GameSession(source);
@@ -313,7 +377,7 @@ function recordWin(celebrate=false) {
   if(celebrate) playVictory();
 }
 function move(direction) {
-  if(demonstration||$('profile-dialog').open||$('solution-lock').open||$('success').open||catalogOpen()) return;
+  if(demonstration||$('deadlock-dialog').open||$('profile-dialog').open||$('solution-lock').open||$('success').open||catalogOpen()) return;
   const result=session.move(direction);
   if(!result.ok) return;
   notify('');renderState(result.move);scheduleSave();
@@ -337,6 +401,7 @@ function showDemonstrationControls(active) {
   document.querySelector('.dpad').hidden=active;
   $('show-solution').disabled=active;
   $('hint-toggle').disabled=active;
+  $('deadlock-toggle').disabled=active;
 }
 function refreshDemonstration() {
   const {view,steps,playing}=demonstration;
@@ -385,9 +450,9 @@ function askForPassword(mode) {
   $('solution-form').reset();
   $('solution-error').textContent='';
   $('solution-unlock').disabled=false;
-  $('solution-title').textContent=mode==='hint'?'A* 辅助':'最优解演示';
-  $('solution-password-label').textContent=mode==='hint'?'辅助密码':'演示密码';
-  $('solution-unlock').textContent=mode==='hint'?'解锁并开启':'解锁并播放';
+  $('solution-title').textContent=mode==='deadlock'?'死局提醒':mode==='hint'?'A* 辅助':'最优解演示';
+  $('solution-password-label').textContent=mode==='demo'?'演示密码':'辅助密码';
+  $('solution-unlock').textContent=mode==='demo'?'解锁并播放':'解锁并开启';
   $('solution-lock').showModal();
 }
 $('show-solution').addEventListener('click',()=>askForPassword('demo'));
@@ -395,6 +460,20 @@ $('hint-toggle').addEventListener('click',()=>{
   if(hintsEnabled) setHintsEnabled(false);
   else askForPassword('hint');
 });
+$('deadlock-toggle').addEventListener('click',()=>{
+  if(deadlockEnabled) setDeadlockEnabled(false);
+  else askForPassword('deadlock');
+});
+$('deadlock-undo').addEventListener('click',()=>{
+  $('deadlock-dialog').close();
+  undo();
+});
+$('deadlock-restart').addEventListener('click',()=>{
+  $('deadlock-dialog').close();
+  $('restart').click();
+});
+$('deadlock-dismiss').addEventListener('click',()=>$('deadlock-dialog').close());
+document.querySelectorAll('dialog').forEach(dialog=>dialog.addEventListener('close',()=>setTimeout(showDeadlockWarning,0)));
 $('solution-cancel').addEventListener('click',()=>$('solution-lock').close());
 $('solution-form').addEventListener('submit',async event=>{
   event.preventDefault();
@@ -433,6 +512,11 @@ $('solution-form').addEventListener('submit',async event=>{
     $('hint-toggle').focus();
     return;
   }
+  if(mode==='deadlock') {
+    setDeadlockEnabled(true);
+    if(!$('deadlock-dialog').open) $('deadlock-toggle').focus();
+    return;
+  }
   stopVictory();
   notify('');
   demonstration={view:new GameSession(source),steps,playing:true};
@@ -469,7 +553,7 @@ $('solution-exit').addEventListener('click',()=>endDemonstration());
 
 $('undo').addEventListener('click',undo);
 $('redo').addEventListener('click',redo);
-$('restart').addEventListener('click',()=>{if(demonstration)return;stopVictory();session.restart();notify('');renderState();scheduleSave();});
+$('restart').addEventListener('click',()=>{if(demonstration)return;warnedDeadlocks.clear();stopVictory();session.restart();notify('');renderState();scheduleSave();});
 $('previous').addEventListener('click',()=>load(adjacentLevel(records,levels,session.id,-1)));
 $('next').addEventListener('click',()=>load(adjacentLevel(records,levels,session.id,1)));
 $('success').addEventListener('close',()=>{if(!$('success').open) stopVictory();});
@@ -495,7 +579,7 @@ document.querySelectorAll('[data-direction]').forEach(button=>button.addEventLis
 const keyDirections={ArrowUp:'up',ArrowDown:'down',ArrowLeft:'left',ArrowRight:'right',w:'up',s:'down',a:'left',d:'right'};
 document.addEventListener('keydown',event=>{
   if(event.ctrlKey||event.metaKey||event.altKey||['INPUT','TEXTAREA','SELECT'].includes(event.target.tagName))return;
-  if($('profile-dialog').open||$('success').open||$('solution-lock').open)return;
+  if($('deadlock-dialog').open||$('profile-dialog').open||$('success').open||$('solution-lock').open)return;
   if(catalogOpen()){if(event.key==='Escape')setCatalog(false);return;}
   if(demonstration){if(event.key==='Escape')endDemonstration();return;}
   const key=event.key.length===1?event.key.toLowerCase():event.key;
@@ -532,7 +616,11 @@ window.addEventListener('storage',event=>{
   currentVersion=Math.max(currentVersion,saveVersion(saved));
   mergeRecords(saved.records);
 });
-new ResizeObserver(fitBoard).observe($('board-stage'));
+let resizeFrame;
+new ResizeObserver(()=>{
+  cancelAnimationFrame(resizeFrame);
+  resizeFrame=requestAnimationFrame(fitBoard);
+}).observe($('board-stage'));
 window.addEventListener('resize',()=>{
   if(!mobileLayout.matches&&$('catalog').classList.contains('open')) setCatalog(false);
   fitBoard();
@@ -548,6 +636,7 @@ function switchProfile(accountRecords) {
   pendingCurrentVersion=0;
   soundDirty=false;
   setHintsEnabled(false);
+  setDeadlockEnabled(false);
   accountMode=Boolean(accountRecords);
   if(accountMode) {
     records=accountRecords;
